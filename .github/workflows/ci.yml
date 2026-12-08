@@ -30,20 +30,19 @@ jobs:
           # global.json pins brings only the 11.0 runtime.
           dotnet-version: 11.0.x
 
-      - name: Install GitVersion
-        uses: gittools/actions/gitversion/setup@v4.7.2
-        with:
-          versionSpec: '6.x'
-
-      - name: Run GitVersion
-        uses: gittools/actions/gitversion/execute@v4.7.2
-        id: gitversion
+      # The build version comes from the release-please manifest plus a CI prerelease suffix,
+      # so a CI build never claims the MSBuild default 1.0.0.
+      - name: Compute version
+        id: ver
+        run: |
+          base=$(jq -r '."."' .release-please-manifest.json)
+          echo "version=${base}-ci.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
       - name: Restore dependencies
         run: dotnet restore
 
       - name: Build
-        run: dotnet build --no-restore -c Release /p:Version=${{ steps.gitversion.outputs.fullSemVer }}
+        run: dotnet build --no-restore -c Release /p:Version=${{ steps.ver.outputs.version }}
 
       # --collect "XPlat Code Coverage" makes vstest load coverlet's in-proc collector,
       # which writes every module's hits when the test session ends. With the runsettings
@@ -69,7 +68,7 @@ jobs:
           fail_ci_if_error: false
 
       - name: Pack
-        run: dotnet pack src/ZeroAlloc.AsyncEvents/ZeroAlloc.AsyncEvents.csproj --no-build -c Release /p:Version=${{ steps.gitversion.outputs.fullSemVer }} -o ./artifacts
+        run: dotnet pack src/ZeroAlloc.AsyncEvents/ZeroAlloc.AsyncEvents.csproj --no-build -c Release /p:Version=${{ steps.ver.outputs.version }} -o ./artifacts
 
   aot-smoke:
     runs-on: ubuntu-latest
