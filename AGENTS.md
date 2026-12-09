@@ -26,7 +26,7 @@ runtimes by project:
 - `ZeroAlloc.AsyncEvents.Tests` targets `net10.0;net11.0`: needs the .NET 10 and 11 runtimes.
 - `ZeroAlloc.AsyncEvents.Generator.Tests` targets `net10.0;net11.0`: needs the .NET 10 and 11 runtimes.
 
-CI job `build` in `.github/workflows/ci.yml`, `$VERSION` being the GitVersion `fullSemVer`:
+CI job `build` in `.github/workflows/ci.yml`, `$VERSION` being the release-please manifest version plus a `-ci.<run number>` suffix:
 
 ```bash
 dotnet restore
