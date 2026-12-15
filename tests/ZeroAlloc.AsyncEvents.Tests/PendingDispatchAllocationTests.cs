@@ -80,11 +80,24 @@ public class PendingDispatchAllocationTests
     public Task SingleSubscriber_Sequential() =>
         Gate(InvokeMode.Sequential, 0, 1, SingleSequential, "Sequential, single pending subscriber");
 
-    // Figures per call on 64-bit, measured on net10.0 Release.
-    private const int SequentialOne = 136;
-    private const int SequentialFive = 136;
-    private const int ParallelOneOfFive = 288;
-    private const int ParallelFive = 360;
-    private const int SingleParallel = 288;
-    private const int SingleSequential = 136;
+    // Figures per call on 64-bit, measured on net10.0 Release. Handlers never complete while a gate
+    // measures, so a pooled state machine box is never returned and every call pays for a new one.
+    // Before the dispatch methods were non-async these were 136 B for every sequential case, 288 B
+    // for parallel with one pending handler or a single subscriber, and 360 B for five pending.
+
+    // A single pending subscriber, or a last pending handler: the handler's own ValueTask is returned.
+    private const int SequentialOne = 0;
+    private const int SingleParallel = 0;
+    private const int SingleSequential = 0;
+
+    // Sequential, first of five pending: the continuation is an async method whose pooled box holds
+    // the pending ValueTask and the loop state, 152 B. Was 136 B.
+    private const int SequentialFive = 152;
+
+    // Parallel, one pending among five: that handler is awaited as it is, so no Task and no WhenAll
+    // promise. What is left is the continuation's box, 168 B. Was 288 B.
+    private const int ParallelOneOfFive = 168;
+
+    // Parallel, five pending: the continuation's box plus the WhenAll promise, 392 B. Was 360 B.
+    private const int ParallelFive = 392;
 }
