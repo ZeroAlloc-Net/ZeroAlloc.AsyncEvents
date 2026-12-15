@@ -25,19 +25,31 @@ public class PendingDispatchAllocationTests
     {
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new AsyncEventHandler<CancelEventArgs>(mode);
-        for (var i = 0; i < syncHandlers; i++) handler.Register((_, _) => default);
-        for (var i = 0; i < pendingHandlers; i++) handler.Register((_, _) => new ValueTask(tcs.Task));
+        // Every delegate must be a distinct instance: Register ignores one it already holds, and a
+        // lambda that captures nothing from the loop is cached by the compiler as one instance.
+        var calls = new int[syncHandlers + pendingHandlers];
+        for (var i = 0; i < syncHandlers; i++)
+        {
+            var slot = i;
+            handler.Register((_, _) => { calls[slot]++; return default; });
+        }
+
+        for (var i = 0; i < pendingHandlers; i++)
+        {
+            var slot = syncHandlers + i;
+            handler.Register((_, _) => { calls[slot]++; return new ValueTask(tcs.Task); });
+        }
+
+        Assert.Equal(syncHandlers + pendingHandlers, handler.Count);
 
         var args = new CancelEventArgs();
         var tasks = new ValueTask[Ring];
         var next = 0;
 
-        AllocationGate.AssertBudget(
-            budget,
-            Iterations,
-            () => tasks[next++ % Ring] = handler.InvokeAsync(args, CancellationToken.None),
-            label);
+        var bytes = AllocationGate.MeasureBytesPerCall(
+            Iterations, () => tasks[next++ % Ring] = handler.InvokeAsync(args, CancellationToken.None));
 
+        Assert.True(bytes == budget, $"{label}: expected {budget} B per call, measured {bytes} B");
         Assert.All(tasks.Take(Math.Min(next, Ring)), t => Assert.False(t.IsCompleted));
         tcs.SetResult();
         foreach (var t in tasks)
@@ -72,7 +84,7 @@ public class PendingDispatchAllocationTests
     private const int SequentialOne = 136;
     private const int SequentialFive = 136;
     private const int ParallelOneOfFive = 288;
-    private const int ParallelFive = 288;
+    private const int ParallelFive = 360;
     private const int SingleParallel = 288;
     private const int SingleSequential = 136;
 }
