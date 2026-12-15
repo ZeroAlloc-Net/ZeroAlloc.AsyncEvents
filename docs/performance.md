@@ -20,7 +20,7 @@ Each benchmark ran out of process in three launches, pinned to two performance c
 the library's LTS framework, net10.0. The library also targets net11.0, which BenchmarkDotNet does not
 support in a stable release yet.
 
-10 handlers are registered per scenario. Each handler returns `ValueTask.CompletedTask` /
+10 handlers are meant to be registered per scenario. The rows below were measured before 2026-12-16 with benchmark setups that registered one lambda that captured nothing ten times, and `Register` ignores a delegate it already holds, so the ZeroAlloc rows ran with one handler while the multicast delegate rows ran with ten. The setups now register ten distinct handlers and fail when they do not; the ratios need a re-run and are stale until then. Each handler returns `ValueTask.CompletedTask` /
 `Task.CompletedTask` to isolate dispatch overhead.
 
 Run yourself:

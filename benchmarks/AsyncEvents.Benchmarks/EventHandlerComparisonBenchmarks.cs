@@ -32,9 +32,15 @@ public class EventHandlerComparisonBenchmarks
         {
             _syncEvent += (sender, e) => { };
             _naiveAsyncDelegate += s => Task.CompletedTask;
-            _zeroAllocParallel.Register((s, ct)  => ValueTask.CompletedTask);
-            _zeroAllocSequential.Register((s, ct) => ValueTask.CompletedTask);
+            // Distinct instances: Register ignores a delegate it already holds, and a lambda that
+            // captures nothing is cached by the compiler as one instance.
+            var slot = i;
+            _zeroAllocParallel.Register((s, ct)  => { _ = slot; return ValueTask.CompletedTask; });
+            _zeroAllocSequential.Register((s, ct) => { _ = slot; return ValueTask.CompletedTask; });
         }
+
+        if (_zeroAllocParallel.Count != 10 || _zeroAllocSequential.Count != 10)
+            throw new InvalidOperationException("Every handler must be registered: ten per event.");
     }
 
     [Benchmark(Baseline = true)]
