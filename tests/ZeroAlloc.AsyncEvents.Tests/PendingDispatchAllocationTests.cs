@@ -1,0 +1,78 @@
+using ZeroAlloc.TestHelpers;
+
+namespace ZeroAlloc.AsyncEvents.Tests;
+
+/// <summary>
+/// What <c>InvokeAsync</c> allocates when a handler has not completed. The handlers return a task
+/// that stays pending until the test completes it, so the call cannot finish synchronously. The
+/// returned tasks go into a pre-sized ring so the gate itself allocates nothing. Allocations are
+/// counted on the current thread only.
+/// </summary>
+public class PendingDispatchAllocationTests
+{
+    private const int Iterations = 1_000;
+
+    // The gate makes as many calls as it needs to see a stable figure, so the number of calls is
+    // not known up front. An overwritten task shares its handler's gate and completes with the others.
+    private const int Ring = 4_096;
+
+    private static async Task Gate(
+        InvokeMode mode,
+        int syncHandlers,
+        int pendingHandlers,
+        int budget,
+        string label)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new AsyncEventHandler<CancelEventArgs>(mode);
+        for (var i = 0; i < syncHandlers; i++) handler.Register((_, _) => default);
+        for (var i = 0; i < pendingHandlers; i++) handler.Register((_, _) => new ValueTask(tcs.Task));
+
+        var args = new CancelEventArgs();
+        var tasks = new ValueTask[Ring];
+        var next = 0;
+
+        AllocationGate.AssertBudget(
+            budget,
+            Iterations,
+            () => tasks[next++ % Ring] = handler.InvokeAsync(args, CancellationToken.None),
+            label);
+
+        Assert.All(tasks.Take(Math.Min(next, Ring)), t => Assert.False(t.IsCompleted));
+        tcs.SetResult();
+        foreach (var t in tasks)
+            await t.ConfigureAwait(false);
+    }
+
+    [Fact]
+    public Task Sequential_OnePendingHandler() =>
+        Gate(InvokeMode.Sequential, 0, 1, SequentialOne, "Sequential, one pending handler");
+
+    [Fact]
+    public Task Sequential_FivePendingHandlers() =>
+        Gate(InvokeMode.Sequential, 0, 5, SequentialFive, "Sequential, five pending handlers");
+
+    [Fact]
+    public Task Parallel_OnePendingAmongFive() =>
+        Gate(InvokeMode.Parallel, 4, 1, ParallelOneOfFive, "Parallel, one pending among five");
+
+    [Fact]
+    public Task Parallel_AllFivePending() =>
+        Gate(InvokeMode.Parallel, 0, 5, ParallelFive, "Parallel, five pending handlers");
+
+    [Fact]
+    public Task SingleSubscriber_Parallel() =>
+        Gate(InvokeMode.Parallel, 0, 1, SingleParallel, "Parallel, single pending subscriber");
+
+    [Fact]
+    public Task SingleSubscriber_Sequential() =>
+        Gate(InvokeMode.Sequential, 0, 1, SingleSequential, "Sequential, single pending subscriber");
+
+    // Figures per call on 64-bit, measured on net10.0 Release.
+    private const int SequentialOne = 136;
+    private const int SequentialFive = 136;
+    private const int ParallelOneOfFive = 288;
+    private const int ParallelFive = 288;
+    private const int SingleParallel = 288;
+    private const int SingleSequential = 136;
+}
