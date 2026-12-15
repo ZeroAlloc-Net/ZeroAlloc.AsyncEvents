@@ -68,7 +68,7 @@ public partial class OrderService
 
 ## Performance
 
-Ten handlers, each returning a completed task, invoked once. net10.0, BenchmarkDotNet, same run; the ratio is against a synchronous multicast delegate. Allocations are exact; speed is a same-run ratio.
+Ten handlers, each returning a completed task, invoked once. net10.0, BenchmarkDotNet, same run; the ratio is against a synchronous multicast delegate. Allocations are exact; speed is a same-run ratio. The ratios are stale: the earlier benchmark setups ran the ZeroAlloc rows with 1 handler against 10 for the multicast delegate. The setups are fixed and the ratios await a re-run.
 
 | Method | Ratio | Allocated |
 |---|---|---|
