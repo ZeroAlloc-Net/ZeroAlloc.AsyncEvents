@@ -93,16 +93,18 @@ public struct CancelableAsyncEventHandler<TArgs> where TArgs : ICancelable
     /// </summary>
     private static ValueTask InvokeSequentialAsync(AsyncEvent<TArgs>[] callbacks, TArgs args, CancellationToken ct)
     {
+        var executionContext = ExecutionContext.Capture();
+        var synchronizationContext = SynchronizationContext.Current;
         try
         {
             var last = callbacks.Length - 1;
             for (var i = 0; i <= last; i++)
             {
                 ct.ThrowIfCancellationRequested();
-            if (args.Cancel) return default;
+                if (args.Cancel) return default;
                 var result = callbacks[i](args, ct);
                 if (i == last)
-                    return result;
+                    return ParallelDispatch.Direct(result);
 
                 if (result.IsCompletedSuccessfully)
                 {
@@ -122,6 +124,10 @@ public struct CancelableAsyncEventHandler<TArgs> where TArgs : ICancelable
         catch (Exception e)
         {
             return ValueTask.FromException(e);
+        }
+        finally
+        {
+            ParallelDispatch.RestoreCallerContext(executionContext, synchronizationContext);
         }
     }
 

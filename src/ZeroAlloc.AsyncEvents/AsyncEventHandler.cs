@@ -93,6 +93,8 @@ public struct AsyncEventHandler<TArgs>
     /// </summary>
     private static ValueTask InvokeSequentialAsync(AsyncEvent<TArgs>[] callbacks, TArgs args, CancellationToken ct)
     {
+        var executionContext = ExecutionContext.Capture();
+        var synchronizationContext = SynchronizationContext.Current;
         try
         {
             var last = callbacks.Length - 1;
@@ -101,7 +103,7 @@ public struct AsyncEventHandler<TArgs>
                 ct.ThrowIfCancellationRequested();
                 var result = callbacks[i](args, ct);
                 if (i == last)
-                    return result;
+                    return ParallelDispatch.Direct(result);
 
                 if (result.IsCompletedSuccessfully)
                 {
@@ -121,6 +123,10 @@ public struct AsyncEventHandler<TArgs>
         catch (Exception e)
         {
             return ValueTask.FromException(e);
+        }
+        finally
+        {
+            ParallelDispatch.RestoreCallerContext(executionContext, synchronizationContext);
         }
     }
 

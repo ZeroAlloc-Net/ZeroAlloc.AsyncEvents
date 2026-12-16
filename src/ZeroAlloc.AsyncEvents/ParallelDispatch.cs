@@ -29,6 +29,8 @@ internal static class ParallelDispatch
     /// </remarks>
     internal static ValueTask InvokeAsync<TArgs>(AsyncEvent<TArgs>[] callbacks, TArgs args, CancellationToken ct)
     {
+        var executionContext = ExecutionContext.Capture();
+        var synchronizationContext = SynchronizationContext.Current;
         try
         {
             var count = callbacks.Length;
@@ -37,7 +39,7 @@ internal static class ParallelDispatch
                 ct.ThrowIfCancellationRequested();
                 var result = callbacks[i](args, ct);
                 if (i == 0 && count == 1)
-                    return result;
+                    return Direct(result);
 
                 if (result.IsCompletedSuccessfully)
                 {
@@ -60,7 +62,45 @@ internal static class ParallelDispatch
         {
             return ValueTask.FromException(e);
         }
+        finally
+        {
+            RestoreCallerContext(executionContext, synchronizationContext);
+        }
     }
+
+    /// <summary>
+    /// Undoes what a subscriber changed in the caller's ambient state while it ran in place, the
+    /// way <c>AsyncMethodBuilderCore.Start</c> did for the old async entry points: the thread's
+    /// <see cref="ExecutionContext"/>, which holds every <see cref="AsyncLocal{T}"/> value, and its
+    /// <see cref="SynchronizationContext"/>. Nothing is written when neither changed, and nothing is
+    /// allocated: <see cref="ExecutionContext.Capture"/> returns the immutable context itself. A
+    /// null capture means flow is suppressed on the thread; there is nothing to restore then.
+    /// </summary>
+    internal static void RestoreCallerContext(ExecutionContext? executionContext, SynchronizationContext? synchronizationContext)
+    {
+        if (!ReferenceEquals(SynchronizationContext.Current, synchronizationContext))
+            SynchronizationContext.SetSynchronizationContext(synchronizationContext);
+
+        if (executionContext is not null && !ReferenceEquals(ExecutionContext.Capture(), executionContext))
+            ExecutionContext.Restore(executionContext);
+    }
+
+    /// <summary>
+    /// Returns a callback's <see cref="ValueTask"/> to the caller as it is, except one that has
+    /// already faulted: that goes through <see cref="FaultedAsync"/>, so a returned fault carrying an
+    /// <see cref="OperationCanceledException"/> ends Canceled, as it did when the old async method
+    /// awaited it. A task that is still pending is returned untouched: whether it will fault with a
+    /// cancellation is unknowable, and observing it would need a continuation per call.
+    /// </summary>
+    internal static ValueTask Direct(ValueTask result) => result.IsFaulted ? FaultedAsync(result) : result;
+
+    /// <summary>
+    /// Awaits an already faulted <see cref="ValueTask"/> in an async method, so the builder turns it
+    /// into the status the old async entry point produced: Canceled for an
+    /// <see cref="OperationCanceledException"/>, Faulted for anything else, the first exception
+    /// rethrown as the same instance. Failure path only.
+    /// </summary>
+    private static async ValueTask FaultedAsync(ValueTask faulted) => await faulted.ConfigureAwait(false);
 
     /// <summary>
     /// Fails the returned task with a cancellation, keeping the original exception. A plain method
@@ -99,23 +139,34 @@ internal static class ParallelDispatch
         var pending = 0;
         try
         {
-            for (var i = next; i < count; i++)
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                var result = callbacks[i](args, ct);
-                if (result.IsCompletedSuccessfully)
+                for (var i = next; i < count; i++)
                 {
-                    result.GetAwaiter().GetResult();
-                    continue;
-                }
+                    ct.ThrowIfCancellationRequested();
+                    var result = callbacks[i](args, ct);
+                    if (result.IsCompletedSuccessfully)
+                    {
+                        result.GetAwaiter().GetResult();
+                        continue;
+                    }
 
-                if (tasks is null)
-                {
-                    tasks = ArrayPool<Task>.Shared.Rent(count - next + 1);
-                    tasks[pending++] = first.AsTask();
-                }
+                    if (tasks is null)
+                    {
+                        tasks = ArrayPool<Task>.Shared.Rent(count - next + 1);
+                        tasks[pending++] = first.AsTask();
+                    }
 
-                tasks[pending++] = result.AsTask();
+                    tasks[pending++] = result.AsTask();
+                }
+            }
+            catch when (tasks is null)
+            {
+                // A later callback threw or the token fired while the first result was not yet
+                // consumed. The failure propagates now; the first result is consumed whenever it
+                // completes. With a task array rented, the first one was already converted.
+                Abandon(first);
+                throw;
             }
 
             if (tasks is null)
@@ -131,5 +182,20 @@ internal static class ParallelDispatch
             if (tasks is not null)
                 ArrayPool<Task>.Shared.Return(tasks, clearArray: true);
         }
+    }
+
+    /// <summary>
+    /// Arranges for a pending <see cref="ValueTask"/> nobody awaits to be consumed once it completes,
+    /// without waiting for it: <see cref="ValueTask.AsTask"/> reads the result, which releases a
+    /// pooled <see cref="System.Threading.Tasks.Sources.IValueTaskSource"/>, and a continuation
+    /// observes a fault so it does not surface as an unobserved task exception. Failure path only.
+    /// </summary>
+    private static void Abandon(ValueTask abandoned)
+    {
+        _ = abandoned.AsTask().ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 }

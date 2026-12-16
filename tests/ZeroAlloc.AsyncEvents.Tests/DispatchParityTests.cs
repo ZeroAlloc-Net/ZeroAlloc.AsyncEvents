@@ -337,6 +337,198 @@ public class DispatchParityTests
         Assert.Equal(new[] { 1 }, calls);
     }
 
+    // --- a fault returned by a handler ---------------------------------------------------------
+
+    public static TheoryData<string, InvokeMode, int> ReturnedFaultPositions => new()
+    {
+        { "plain", InvokeMode.Parallel, 0 },
+        { "plain", InvokeMode.Parallel, 1 },
+        { "plain", InvokeMode.Sequential, 0 },
+        { "plain", InvokeMode.Sequential, 1 },
+        { "cancelable", InvokeMode.Parallel, 0 },
+        { "cancelable", InvokeMode.Parallel, 1 },
+        { "cancelable", InvokeMode.Sequential, 0 },
+        { "cancelable", InvokeMode.Sequential, 1 },
+    };
+
+    private static AsyncEvent<CancelEventArgs>[] WithFaultAt(List<int> calls, int position, Exception ex)
+    {
+        // Position 0 is a lone handler. Position 1 is the last of two, behind one that succeeds.
+        AsyncEvent<CancelEventArgs> faulted = (_, _) => { calls.Add(position + 1); return new ValueTask(Task.FromException(ex)); };
+        return position == 0 ? new[] { faulted } : new[] { Ok(calls, 1), faulted };
+    }
+
+    [Theory]
+    [MemberData(nameof(ReturnedFaultPositions))]
+    public async Task HandlerReturningATaskFaultedWithOperationCanceled_CancelsTheInvocation(
+        string kind, InvokeMode mode, int position)
+    {
+        var calls = new List<int>();
+        var canceled = new OperationCanceledException("returned");
+        var invoke = Build(kind, mode, WithFaultAt(calls, position, canceled));
+
+        var task = invoke(default).AsTask();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        Assert.Equal(TaskStatus.Canceled, task.Status);
+        var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        Assert.Same(canceled, thrown);
+    }
+
+    [Theory]
+    [MemberData(nameof(ReturnedFaultPositions))]
+    public async Task HandlerReturningAFaultedTask_FaultsTheInvocation_WithTheSameInstance(
+        string kind, InvokeMode mode, int position)
+    {
+        var calls = new List<int>();
+        var boom = new InvalidOperationException("returned");
+        var invoke = Build(kind, mode, WithFaultAt(calls, position, boom));
+
+        var task = invoke(default).AsTask();
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => task);
+        Assert.Same(boom, thrown);
+        Assert.Equal(TaskStatus.Faulted, task.Status);
+    }
+
+    // --- the caller's ambient state -------------------------------------------------------------
+
+    private static readonly AsyncLocal<int> Ambient = new();
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public async Task SubscriberSettingAnAsyncLocalSynchronously_DoesNotLeakItToTheCaller(string kind, InvokeMode mode)
+    {
+        Ambient.Value = 1;
+        try
+        {
+            var invoke = Build(kind, mode, (_, _) => { Ambient.Value = 2; return default; });
+
+            var vt = invoke(default);
+
+            Assert.Equal(1, Ambient.Value);
+            await vt;
+        }
+        finally
+        {
+            Ambient.Value = 0;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public async Task SubscribersSettingAnAsyncLocal_BeforeAPendingOne_DoNotLeakItToTheCaller(string kind, InvokeMode mode)
+    {
+        Ambient.Value = 1;
+        try
+        {
+            var gate = NewGate();
+            var calls = new List<int>();
+            var invoke = Build(
+                kind,
+                mode,
+                (_, _) => { Ambient.Value = 2; return default; },
+                Pending(calls, 2, gate.Task),
+                Ok(calls, 3));
+
+            var task = invoke(default).AsTask();
+
+            Assert.Equal(1, Ambient.Value);
+            gate.SetResult();
+            await task;
+            Assert.Equal(1, Ambient.Value);
+        }
+        finally
+        {
+            Ambient.Value = 0;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void SubscriberSettingAnAsyncLocal_ThenThrowing_DoesNotLeakItToTheCaller(string kind, InvokeMode mode)
+    {
+        Ambient.Value = 1;
+        try
+        {
+            var invoke = Build(kind, mode, (_, _) => { Ambient.Value = 2; throw new InvalidOperationException(); });
+
+            var vt = invoke(default);
+
+            Assert.True(vt.IsFaulted);
+            Assert.Equal(1, Ambient.Value);
+        }
+        finally
+        {
+            Ambient.Value = 0;
+        }
+    }
+
+    // --- a first result nobody awaits ----------------------------------------------------------
+
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("cancelable")]
+    public async Task Parallel_FirstPendingSourceBacked_IsConsumedWhenALaterHandlerThrows(string kind)
+    {
+        var boom = new InvalidOperationException("boom");
+        var source = new PendingSource();
+        var invoke = Build(
+            kind,
+            InvokeMode.Parallel,
+            (_, _) => new ValueTask(source, source.Token),
+            (_, _) => throw boom);
+
+        var task = invoke(default).AsTask();
+
+        // The later failure comes back without waiting for the first handler.
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => task);
+        Assert.Same(boom, thrown);
+        Assert.Equal(0, source.GetResultCalls);
+
+        source.SetResult();
+        await WaitUntil(() => source.GetResultCalls == 1);
+    }
+
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("cancelable")]
+    public async Task Parallel_FirstPendingSourceBacked_IsConsumedWhenTheTokenFiresBeforeTheNextHandler(string kind)
+    {
+        using var cts = new CancellationTokenSource();
+        var source = new PendingSource();
+        var invoke = Build(
+            kind,
+            InvokeMode.Parallel,
+            (_, _) => new ValueTask(source, source.Token),
+            (_, _) => { cts.Cancel(); return default; },
+            (_, _) => default);
+
+        var task = invoke(cts.Token).AsTask();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        Assert.Equal(0, source.GetResultCalls);
+
+        source.SetResult();
+        await WaitUntil(() => source.GetResultCalls == 1);
+    }
+
+    [Fact]
+    public async Task Parallel_FirstPendingSourceBacked_ThatFaultsAfterALaterThrow_IsObserved()
+    {
+        var source = new PendingSource();
+        var invoke = Build(
+            "plain",
+            InvokeMode.Parallel,
+            (_, _) => new ValueTask(source, source.Token),
+            (_, _) => throw new InvalidOperationException("later"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => invoke(default).AsTask());
+
+        source.SetException(new InvalidOperationException("first"));
+        await WaitUntil(() => source.GetResultCalls == 1);
+    }
+
     private static async Task WaitUntil(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);
