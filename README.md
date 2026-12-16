@@ -68,14 +68,14 @@ public partial class OrderService
 
 ## Performance
 
-Ten handlers, each returning a completed task, invoked once. net10.0, BenchmarkDotNet, same run; the ratio is against a synchronous multicast delegate. Allocations are exact; speed is a same-run ratio. The ratios are stale: the earlier benchmark setups ran the ZeroAlloc rows with 1 handler against 10 for the multicast delegate. The setups are fixed and the ratios await a re-run.
+Ten handlers, each returning a completed task, invoked once. net10.0, BenchmarkDotNet, same run; the ratio is against a synchronous multicast delegate. Allocations are exact; speed is a same-run ratio. Measured on a laptop, an i9-12900HK on Windows 11 with .NET 10.0.16, three launches, not pinned to cores; the ratio is the mean over the three launches.
 
 | Method | Ratio | Allocated |
 |---|---|---|
 | `EventHandler<T>`, sync multicast | 1.00 | 0 B |
-| `Func<T, Task>` + `Task.WhenAll` | 11.93 | 280 B |
-| ZeroAlloc.AsyncEvents, parallel | 0.44 | 0 B |
-| ZeroAlloc.AsyncEvents, sequential | 0.61 | 0 B |
+| `Func<T, Task>` + `Task.WhenAll` | 9.47 | 280 B |
+| ZeroAlloc.AsyncEvents, parallel | 0.74 | 0 B |
+| ZeroAlloc.AsyncEvents, sequential | 0.71 | 0 B |
 
 A handler that has not completed when `InvokeAsync` returns does allocate. Per call on 64-bit, asserted by `PendingDispatchAllocationTests`:
 
