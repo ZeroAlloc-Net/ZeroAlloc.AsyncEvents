@@ -11,7 +11,7 @@ Async events for .NET that you can actually `await`: a drop-in replacement for `
 
 ## Why ZeroAlloc.AsyncEvents
 
-- **0 B per invocation.** Raising an event whose handlers complete synchronously allocates nothing, in parallel and in sequential mode; tests assert it on net10.0 and net11.0. Naive async allocates 280 B per call.
+- **0 B per invocation.** Raising an event whose handlers complete synchronously allocates nothing, in parallel and in sequential mode; tests assert it on net10.0 and net11.0. Naive async allocates 280 B per call. A handler that has not completed when the call returns costs what it must: see below.
 - **More than 10× faster than `Task.WhenAll` fan-out**, and faster than a plain synchronous multicast delegate, measured in the same run.
 - **Real `async` semantics.** Handlers return `ValueTask`, receive a `CancellationToken`, and run in parallel or in registration order. Exceptions reach the caller instead of vanishing in an `async void`.
 - **Works under NativeAOT and trimming.** No reflection; CI publishes and runs a NativeAOT sample on every build.
@@ -68,14 +68,24 @@ public partial class OrderService
 
 ## Performance
 
-Ten handlers, each returning a completed task, invoked once. net10.0, BenchmarkDotNet, same run; the ratio is against a synchronous multicast delegate. Allocations are exact; speed is a same-run ratio.
+Ten handlers, each returning a completed task, invoked once. net10.0, BenchmarkDotNet, same run; the ratio is against a synchronous multicast delegate. Allocations are exact; speed is a same-run ratio. Measured on a laptop, an i9-12900HK on Windows 11 with .NET 10.0.16, three launches, not pinned to cores; the ratio is the mean over the three launches.
 
 | Method | Ratio | Allocated |
 |---|---|---|
 | `EventHandler<T>`, sync multicast | 1.00 | 0 B |
-| `Func<T, Task>` + `Task.WhenAll` | 11.93 | 280 B |
-| ZeroAlloc.AsyncEvents, parallel | 0.44 | 0 B |
-| ZeroAlloc.AsyncEvents, sequential | 0.61 | 0 B |
+| `Func<T, Task>` + `Task.WhenAll` | 9.47 | 280 B |
+| ZeroAlloc.AsyncEvents, parallel | 0.74 | 0 B |
+| ZeroAlloc.AsyncEvents, sequential | 0.71 | 0 B |
+
+A handler that has not completed when `InvokeAsync` returns does allocate. Per call on 64-bit, asserted by `PendingDispatchAllocationTests`:
+
+| Pending handlers | Allocated |
+|---|---|
+| One subscriber, either mode | 0 B (its own `ValueTask` is returned) |
+| Sequential, the last handler | 0 B |
+| Sequential, first of five | 152 B |
+| Parallel, one of five | 168 B |
+| Parallel, all five | 392 B |
 
 Full results, methodology and allocation notes: [docs/performance.md](https://github.com/ZeroAlloc-Net/ZeroAlloc.AsyncEvents/blob/main/docs/performance.md).
 

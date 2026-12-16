@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -83,13 +84,63 @@ public struct CancelableAsyncEventHandler<TArgs> where TArgs : ICancelable
         return ParallelDispatch.InvokeAsync(callbacks, args, ct);
     }
 
-    private static async ValueTask InvokeSequentialAsync(AsyncEvent<TArgs>[] callbacks, TArgs args, CancellationToken ct)
+    /// <summary>
+    /// Runs the callbacks one after the other. Not an <c>async</c> method: while callbacks complete
+    /// synchronously the loop runs in place, the last callback's <see cref="ValueTask"/> is
+    /// returned as it is, and only a callback that has not completed, with another one behind it,
+    /// makes the call continue in <see cref="ContinueSequentialAsync"/>. A synchronous throw still
+    /// comes back inside the returned task, a cancellation keeping the original exception.
+    /// </summary>
+    private static ValueTask InvokeSequentialAsync(AsyncEvent<TArgs>[] callbacks, TArgs args, CancellationToken ct)
     {
-        foreach (var cb in callbacks)
+        var executionContext = ExecutionContext.Capture();
+        var synchronizationContext = SynchronizationContext.Current;
+        try
+        {
+            var last = callbacks.Length - 1;
+            for (var i = 0; i <= last; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (args.Cancel) return default;
+                var result = callbacks[i](args, ct);
+                if (i == last)
+                    return ParallelDispatch.Direct(result);
+
+                if (result.IsCompletedSuccessfully)
+                {
+                    result.GetAwaiter().GetResult();
+                    continue;
+                }
+
+                return ContinueSequentialAsync(callbacks, args, ct, i + 1, result);
+            }
+
+            return default;
+        }
+        catch (OperationCanceledException e)
+        {
+            return ParallelDispatch.CanceledAsync(e);
+        }
+        catch (Exception e)
+        {
+            return ValueTask.FromException(e);
+        }
+        finally
+        {
+            ParallelDispatch.RestoreCallerContext(executionContext, synchronizationContext);
+        }
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private static async ValueTask ContinueSequentialAsync(
+        AsyncEvent<TArgs>[] callbacks, TArgs args, CancellationToken ct, int next, ValueTask pending)
+    {
+        await pending.ConfigureAwait(false);
+        for (var i = next; i < callbacks.Length; i++)
         {
             ct.ThrowIfCancellationRequested();
             if (args.Cancel) return;
-            await cb(args, ct).ConfigureAwait(false);
+            await callbacks[i](args, ct).ConfigureAwait(false);
         }
     }
 

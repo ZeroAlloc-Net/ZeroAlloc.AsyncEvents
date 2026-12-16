@@ -17,9 +17,14 @@ public class AsyncEventHandlerBenchmarks
 
         for (var i = 0; i < 10; i++)
         {
-            _parallelHandler.Register((s, ct) => ValueTask.CompletedTask);
-            _sequentialHandler.Register((s, ct) => ValueTask.CompletedTask);
+            // Distinct instances: Register ignores a delegate it already holds.
+            var slot = i;
+            _parallelHandler.Register((s, ct) => { _ = slot; return ValueTask.CompletedTask; });
+            _sequentialHandler.Register((s, ct) => { _ = slot; return ValueTask.CompletedTask; });
         }
+
+        if (_parallelHandler.Count != 10 || _sequentialHandler.Count != 10)
+            throw new InvalidOperationException("Every handler must be registered: ten per event.");
     }
 
     [Benchmark]
