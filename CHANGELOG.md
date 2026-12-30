@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.2](https://github.com/ZeroAlloc-Net/ZeroAlloc.AsyncEvents/compare/v2.0.1...v2.0.2) (2026-12-30)
+
+
+### Performance Improvements
+
+* non-async dispatch and direct await of a lone pending handler ([#337](https://github.com/ZeroAlloc-Net/ZeroAlloc.AsyncEvents/issues/337)) ([a3e88d5](https://github.com/ZeroAlloc-Net/ZeroAlloc.AsyncEvents/commit/a3e88d5d903e661fc95df5043d6f01e519774059))
+
 ## [2.0.1](https://github.com/ZeroAlloc-Net/ZeroAlloc.AsyncEvents/compare/v2.0.0...v2.0.1) (2026-11-22)
 
 
