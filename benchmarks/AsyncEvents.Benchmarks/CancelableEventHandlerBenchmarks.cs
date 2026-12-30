@@ -27,16 +27,25 @@ public class CancelableEventHandlerBenchmarks
         _noCancelSequential = new CancelableAsyncEventHandler<CancelEventArgs>(InvokeMode.Sequential);
         _cancelAtFirstSequential = new CancelableAsyncEventHandler<CancelEventArgs>(InvokeMode.Sequential);
 
+        // Register ignores a delegate it already holds, and a lambda that captures nothing is cached by
+        // the compiler as one instance, so each handler captures the loop variable to be distinct.
         for (var i = 0; i < 10; i++)
         {
-            _baselineSequential.Register((s, ct) => ValueTask.CompletedTask);
-            _noCancelSequential.Register((args, ct) => ValueTask.CompletedTask);
+            var slot = i;
+            _baselineSequential.Register((s, ct) => { _ = slot; return ValueTask.CompletedTask; });
+            _noCancelSequential.Register((args, ct) => { _ = slot; return ValueTask.CompletedTask; });
         }
 
         // First handler sets Cancel = true, remaining 9 are skipped
         _cancelAtFirstSequential.Register((args, ct) => { args.Cancel = true; return ValueTask.CompletedTask; });
         for (var i = 0; i < 9; i++)
-            _cancelAtFirstSequential.Register((args, ct) => ValueTask.CompletedTask);
+        {
+            var slot = i;
+            _cancelAtFirstSequential.Register((args, ct) => { _ = slot; return ValueTask.CompletedTask; });
+        }
+
+        if (_baselineSequential.Count != 10 || _noCancelSequential.Count != 10 || _cancelAtFirstSequential.Count != 10)
+            throw new InvalidOperationException("Every handler must be registered: ten per event.");
     }
 
     [Benchmark(Baseline = true)]

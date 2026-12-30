@@ -21,11 +21,13 @@ public class ParallelInvokeTests
         {
             var handler = new AsyncEventHandler<CancelEventArgs>(InvokeMode.Parallel);
             foreach (var cb in callbacks) handler.Register(cb);
+            Assert.Equal(callbacks.Length, handler.Count);
             return ct => handler.InvokeAsync(args, ct);
         }
 
         var cancelable = new CancelableAsyncEventHandler<CancelEventArgs>(InvokeMode.Parallel);
         foreach (var cb in callbacks) cancelable.Register(cb);
+        Assert.Equal(callbacks.Length, cancelable.Count);
         return ct => cancelable.InvokeAsync(args, ct);
     }
 
@@ -58,8 +60,16 @@ public class ParallelInvokeTests
     [MemberData(nameof(Kinds))]
     public void AllSucceedSynchronously_AllocatesNothing(string kind)
     {
-        AsyncEvent<CancelEventArgs> noop = static (_, _) => default;
-        var invoke = Build(kind, noop, (_, _) => default, (_, _) => default, (_, _) => default);
+        // Distinct instances, and the count is asserted: Register ignores a delegate it already holds.
+        var counts = new int[4];
+        var callbacks = new AsyncEvent<CancelEventArgs>[counts.Length];
+        for (var i = 0; i < callbacks.Length; i++)
+        {
+            var slot = i;
+            callbacks[i] = (_, _) => { counts[slot]++; return default; };
+        }
+
+        var invoke = Build(kind, callbacks);
 
         var bytes = AllocationGate.MeasureBytesPerCall(1_000, () => invoke(default).GetAwaiter().GetResult());
 
